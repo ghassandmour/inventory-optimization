@@ -1,0 +1,26 @@
+loaded 400,901 rows
+  dropped      37  exact duplicate rows
+  dropped  22,865  non-positive order_quantity
+  dropped       2  non-positive unit_price
+  dropped       1  lead_time outside 1-365 days
+  dropped     163  missing sku_number
+  dropped 235,502  not make-to-stock finished goods
+analysis set: 142,331 rows (35.5% of raw), 283 SKUs
+283 SKUs with usable demand signal
+
+POLICY A  blanket 95% service level
+  safety stock carrying cost : $24,903,196/yr
+  expected units short       : 18,995/yr
+
+POLICY B  cost-weighted allocation, same budget
+  safety stock carrying cost : $24,903,196/yr  (matched)
+  expected units short       : 17,390/yr
+
+=> 8.4% fewer expected units short for the same inventory spend
+=> or hold the 95% service outcome for $24,341,156/yr, $562,040 less (2.3%)
+
+where the service level moves, by price band:
+  cheapest 25%    71 SKUs  avg $     46  95% -> 99.9%
+  low-mid         71 SKUs  avg $     54  95% -> 99.9%
+  high-mid        70 SKUs  avg $    285  95% -> 98.6%
+  priciest 25%    71 SKUs  avg $    983  95% -> 94.8%
