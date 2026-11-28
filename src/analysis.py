@@ -10,166 +10,236 @@ Compares two policies on the same SKU portfolio:
 Method: minimise expected units short subject to a fixed safety-stock budget.
 Lagrangian allocation -> SKUs where protection is cheap per unit of risk removed
 get higher service; expensive, erratic SKUs get less.
+
+The cleaning and the safety stock basis here are the same ones used in
+notebooks/data_analysis.ipynb, so the script and the notebook give the same
+numbers. Sigma is the standard deviation of order quantity per transaction,
+scaled by the square root of lead time.
 """
-import pandas as pd, numpy as np
-from scipy.stats import norm
-from scipy.optimize import brentq
 import json
 
+import numpy as np
+import pandas as pd
+from plotnine import *
+from scipy.optimize import brentq
+from scipy.stats import norm
+
 RAW = "data/transaction_data.csv"
-HOLDING_RATE = 0.25          # annual carrying cost as % of unit value
-BASELINE_SL  = 0.95
+HOLDING_RATE = 0.25  # annual carrying cost as % of unit value
+BASELINE_SL = 0.95
 log = []
 
+
 def note(msg):
-    log.append(msg); print(msg)
+    log.append(msg)
+    print(msg)
+
 
 # ---------------------------------------------------------------- load + clean
-d = pd.read_csv(RAW)
-n0 = len(d)
+df = pd.read_csv(RAW)
+n0 = len(df)
 note(f"loaded {n0:,} rows")
 
-# column names in the file disagree with meta_data.csv: fix both the typo and
-# the inconsistent spacing/case before anything else touches them
-d.columns = [c.strip().lower().replace(" ", "_") for c in d.columns]
-d = d.rename(columns={"sku_numb3r": "sku_number"})
+# the primary key header is misspelled sku_numb3r in the source file
+df = df.rename(columns=lambda x: x.lower().replace(" ", "_").replace("3", "e"))
 
-drops = {}
+# returns and sign errors understate both mean demand and its variability
+df = df.loc[df["order_quantity"] > 0]
+note(f"dropped non-positive order quantities -> {len(df):,} rows")
 
-n = len(d); d = d.drop_duplicates(); drops["exact duplicate rows"] = n - len(d)
+# two negative unit prices, and the same skus carry positive records elsewhere
+df["unit_price"] = df["unit_price"].abs()
 
-# a transaction cannot have a negative quantity; these are returns or sign
-# errors and would understate both mean demand and its variability
-n = len(d); d = d[d.order_quantity > 0]; drops["non-positive order_quantity"] = n - len(d)
+# one record has a lead time of 2,800 days; every other record for that sku is 28
+df.loc[df["lead_time"] == 2800, "lead_time"] = 28
 
-n = len(d); d = d[d.unit_price > 0]; drops["non-positive unit_price"] = n - len(d)
+# no key, no aggregation
+df = df.loc[~df["sku_number"].isna()]
+note(f"dropped missing sku numbers -> {len(df):,} rows")
 
-# lead time is 14/21/28 days for every SKU bar one record at 2,800 days
-n = len(d); d = d[d.lead_time.between(1, 365)]; drops["lead_time outside 1-365 days"] = n - len(d)
+df = df.dropna(subset=["stocking_type"])
+note(f"dropped missing stocking type -> {len(df):,} rows")
 
-n = len(d); d = d[d.sku_number.notna()]; drops["missing sku_number"] = n - len(d)
+# safety stock is meaningless for items built against a specific order
+trans_df = df.query('stocking_type in ["MTS"]')
+note(f"make-to-stock only -> {len(trans_df):,} rows, {trans_df['sku_number'].nunique()} skus")
 
-# safety stock only applies to make-to-stock finished goods: MTO and ATO items
-# are built against an order, so holding buffer stock of them is meaningless
-n = len(d)
-d = d[(d.stocking_type == "MTS") & (d.inventory_type == "FG")]
-drops["not make-to-stock finished goods"] = n - len(d)
+# ------------------------------------------------------------------- per sku
+transformed = (
+    trans_df.groupby("sku_number")
+    .aggregate(
+        avg_qty=("order_quantity", "mean"),
+        std_qty=("order_quantity", "std"),
+        avg_lead_time=("lead_time", "mean"),
+    )
+    .reset_index()
+)
 
-for k, v in drops.items():
-    note(f"  dropped {v:>7,}  {k}")
-note(f"analysis set: {len(d):,} rows ({len(d)/n0:.1%} of raw), {d.sku_number.nunique()} SKUs")
+transformed["safety_stock_95%"] = (
+    norm.ppf(BASELINE_SL) * transformed["std_qty"] * np.sqrt(transformed["avg_lead_time"])
+)
 
-d["transaction_date"] = pd.to_datetime(d.transaction_date)
+# the transformed table does not carry price, so building the cost side separately
+sku_cost = (
+    trans_df.groupby("sku_number")
+    .aggregate(
+        avg_price=("unit_price", "mean"),
+        order_count=("order_quantity", "size"),
+    )
+    .reset_index()
+)
 
-# ------------------------------------------------------- per-SKU demand stats
-# aggregate to daily demand per SKU, filling absent days with zero: a day with
-# no order is real demand information, and dropping it inflates the mean
-span = pd.date_range(d.transaction_date.min(), d.transaction_date.max(), freq="D")
-daily = (d.groupby(["sku_number", "transaction_date"]).order_quantity.sum()
-           .unstack(fill_value=0).reindex(columns=span, fill_value=0))
+econ = transformed.merge(sku_cost, on="sku_number", how="left")
 
-sku = pd.DataFrame({
-    "mu_daily":    daily.mean(axis=1),
-    "sigma_daily": daily.std(axis=1, ddof=1),
-})
-sku["lead_time"]  = d.groupby("sku_number").lead_time.median()
-sku["unit_price"] = d.groupby("sku_number").unit_price.mean()
-sku["annual_demand"] = sku.mu_daily * 365
+econ["sigma_lt"] = econ["std_qty"] * np.sqrt(econ["avg_lead_time"])
+econ["carry_cost"] = econ["avg_price"] * HOLDING_RATE
+econ["cycles"] = 365 / econ["avg_lead_time"]
 
-# demand over lead time, assuming lead time is fixed per SKU
-sku["sigma_LT"] = sku.sigma_daily * np.sqrt(sku.lead_time)
-sku = sku[(sku.sigma_LT > 0) & (sku.mu_daily > 0)].copy()
-note(f"{len(sku)} SKUs with usable demand signal")
+econ = econ.loc[(econ["sigma_lt"] > 0) & (econ["carry_cost"] > 0)]
+note(f"{len(econ)} skus with enough history to model")
 
-# annual cost of carrying one unit of safety stock
-sku["carry_cost"] = sku.unit_price * HOLDING_RATE
 
-# orders per year drives how often you are exposed to a stockout
-sku["cycles"] = (sku.annual_demand / (sku.mu_daily * sku.lead_time)).clip(lower=1)
-
-# --------------------------------------------- expected shortage per unit sigma
-# G(z) = standard normal loss function: expected units short per cycle,
-# in units of sigma_LT, when safety factor is z
-def G(z):
+# ------------------------------------------------------------------ allocation
+def loss(z):
+    """expected units short per cycle, in units of sigma"""
     return norm.pdf(z) - z * norm.sf(z)
 
-def shortage(z_arr):
-    """expected units short per year across the portfolio"""
-    return float((sku.cycles * sku.sigma_LT * G(z_arr)).sum())
 
-def investment(z_arr):
-    """annual carrying cost of the safety stock implied by z"""
-    return float((z_arr * sku.sigma_LT * sku.carry_cost).sum())
+def expected_short(z):
+    return (econ["cycles"] * econ["sigma_lt"] * loss(z)).sum()
 
-# ------------------------------------------------------------- policy A: blanket
-z_base = np.full(len(sku), norm.ppf(BASELINE_SL))
-budget = investment(z_base)
-short_base = shortage(z_base)
 
-note("")
-note(f"POLICY A  blanket {BASELINE_SL:.0%} service level")
-note(f"  safety stock carrying cost : ${budget:,.0f}/yr")
-note(f"  expected units short       : {short_base:,.0f}/yr")
+def carrying_spend(z):
+    return (z * econ["sigma_lt"] * econ["carry_cost"]).sum()
 
-# ------------------------------------------------------------ policy B: optimal
-# minimise sum(cycles*sigma*G(z)) s.t. sum(z*sigma*carry) = budget
-# stationarity -> cycles*sigma*G'(z) + L*sigma*carry = 0, and G'(z) = -Phi(-z)
-# => Phi(-z_i) = L * carry_i / cycles_i   =>  z_i = -Phi^-1(L*carry_i/cycles_i)
-ratio = (sku.carry_cost / sku.cycles).values
+
+z_blanket = norm.ppf(BASELINE_SL)
+budget = carrying_spend(z_blanket)
+short_blanket = expected_short(z_blanket)
+note(f"blanket {BASELINE_SL:.0%}: ${budget:,.0f}/yr, {short_blanket:,.0f} units short/yr")
+
+# stationarity condition is Phi(-z_i) = lambda * c_i / n_i
+ratio = econ["carry_cost"] / econ["cycles"]
+
 
 def z_for(lam):
     p = np.clip(lam * ratio, 1e-12, 1 - 1e-12)
     return -norm.ppf(p)
 
-lam = brentq(lambda L: investment(z_for(L)) - budget, 1e-12, 1e6, xtol=1e-14)
+
+# lambda that lands on exactly the blanket spend, so the policies are comparable
+lam = brentq(lambda L: carrying_spend(z_for(L)) - budget, 1e-14, 1e7, xtol=1e-16)
 z_opt = z_for(lam)
-short_opt = shortage(z_opt)
+short_opt = expected_short(z_opt)
+note(f"optimized   : ${carrying_spend(z_opt):,.0f}/yr, {short_opt:,.0f} units short/yr")
 
-note("")
-note(f"POLICY B  cost-weighted allocation, same budget")
-note(f"  safety stock carrying cost : ${investment(z_opt):,.0f}/yr  (matched)")
-note(f"  expected units short       : {short_opt:,.0f}/yr")
+reduction = (1 - short_opt / short_blanket) * 100
+note(f"=> {reduction:.1f}% fewer expected stockouts at the same spend")
 
-cut = 1 - short_opt / short_base
-note("")
-note(f"=> {cut:.1%} fewer expected units short for the same inventory spend")
+# the other way of spending the win: hold service, take the cash back
+lam2 = brentq(lambda L: expected_short(z_for(L)) - short_blanket, 1e-14, 1e7, xtol=1e-16)
+same_service_spend = carrying_spend(z_for(lam2))
+saved = budget - same_service_spend
+note(f"=> or same service for ${same_service_spend:,.0f}, saving ${saved:,.0f} ({saved/budget:.1%})")
 
-# ------------------------------------------ the mirror result: same service, less $
-target = short_base
-lam2 = brentq(lambda L: shortage(z_for(L)) - target, 1e-12, 1e6, xtol=1e-14)
-spend2 = investment(z_for(lam2))
-note(f"=> or hold the 95% service outcome for ${spend2:,.0f}/yr, "
-     f"${budget - spend2:,.0f} less ({1 - spend2/budget:.1%})")
+econ["service_level_opt"] = norm.cdf(z_opt)
+econ["safety_stock_opt"] = z_opt * econ["sigma_lt"]
+econ["reorder_point_95%"] = econ["avg_qty"] * econ["avg_lead_time"] + econ["safety_stock_95%"]
+econ["reorder_point_opt"] = econ["avg_qty"] * econ["avg_lead_time"] + econ["safety_stock_opt"]
 
-# ------------------------------------------------------------------- per-SKU out
-sku["sl_blanket"]   = BASELINE_SL
-sku["sl_optimized"] = norm.cdf(z_opt)
-sku["ss_blanket"]   = z_base * sku.sigma_LT
-sku["ss_optimized"] = z_opt * sku.sigma_LT
-sku["reorder_point_opt"] = sku.mu_daily * sku.lead_time + sku.ss_optimized
-sku["price_band"] = pd.qcut(sku.unit_price, 4, labels=["cheapest 25%", "low-mid", "high-mid", "priciest 25%"])
+up = int((econ["service_level_opt"] > BASELINE_SL).sum())
+down = int((econ["service_level_opt"] < BASELINE_SL).sum())
+note(f"{up} skus under protected at 95%, {down} over protected")
 
-note("")
-note("where the service level moves, by price band:")
-band = sku.groupby("price_band", observed=True).agg(
-    skus=("unit_price", "size"),
-    avg_price=("unit_price", "mean"),
-    optimized_service=("sl_optimized", "mean"))
-for b, row in band.iterrows():
-    note(f"  {b:<14} {int(row.skus):>3} SKUs  avg ${row.avg_price:>7,.0f}  "
-         f"95% -> {row.optimized_service:.1%}")
+econ["price_band"] = pd.qcut(
+    econ["avg_price"], 4, labels=["cheapest 25%", "low-mid", "high-mid", "priciest 25%"]
+)
 
-sku.round(4).to_csv("outputs/sku_service_levels.csv")
-json.dump({
-    "skus": int(len(sku)),
+bands = (
+    econ.groupby("price_band", observed=True)
+    .aggregate(
+        skus=("sku_number", "size"),
+        avg_price=("avg_price", "mean"),
+        optimal_service=("service_level_opt", "mean"),
+    )
+    .reset_index()
+)
+note(bands.to_string(index=False))
+
+comparison = pd.DataFrame(
+    {
+        "policy": ["Blanket 95%", "Cost weighted"],
+        "carrying_cost": [budget, carrying_spend(z_opt)],
+        "expected_units_short": [short_blanket, short_opt],
+    }
+)
+
+# ---------------------------------------------------------------------- output
+p1 = (
+    ggplot(econ, aes(x="avg_price", y="service_level_opt * 100"))
+    + geom_point(color="#4b4de6", alpha=0.6)
+    + geom_hline(yintercept=95, linetype="dashed", color="#7e7d7d")
+    + theme_tufte()
+    + scale_x_log10()
+    + labs(
+        title="Optimal Service Level by Unit Price \nOne Target is Wrong at Both Ends of the Catalogue",
+        x="Unit Price (log scale)",
+        y="Economically Optimal Service Level",
+        caption="Data :transaction_data.csv ",
+    )
+    + scale_y_continuous(labels=lambda l: [f"{x:.0f}%" for x in l])
+    + theme(figure_size=(12, 8))
+)
+p1.save("charts/service_level_vs_price.png", dpi=150, verbose=False)
+
+p2 = (
+    ggplot(comparison, aes(x="policy", y="expected_units_short"))
+    + geom_col(fill="#4b4de6", width=0.5)
+    + theme_tufte()
+    + labs(
+        title="Expected Units Short per Year \nSame Inventory Spend, Fewer Stockouts",
+        x="",
+        y="Expected Units Short per Year",
+        caption="Data :transaction_data.csv ",
+    )
+    + theme(figure_size=(12, 8))
+)
+p2.save("charts/stockout_reduction.png", dpi=150, verbose=False)
+
+econ[
+    [
+        "sku_number",
+        "avg_price",
+        "avg_qty",
+        "std_qty",
+        "avg_lead_time",
+        "order_count",
+        "price_band",
+        "safety_stock_95%",
+        "safety_stock_opt",
+        "reorder_point_95%",
+        "reorder_point_opt",
+        "service_level_opt",
+    ]
+].to_csv("outputs/sku_service_levels.csv", index=False)
+
+results = {
+    "skus": int(len(econ)),
     "rows_raw": int(n0),
-    "rows_used": int(len(d)),
-    "budget_per_year": round(budget, 2),
-    "short_blanket": round(short_base, 1),
-    "short_optimized": round(short_opt, 1),
-    "shortage_reduction_pct": round(cut * 100, 1),
-    "equal_service_spend": round(spend2, 2),
-    "savings_pct": round((1 - spend2 / budget) * 100, 1),
-}, open("outputs/results.json", "w"), indent=2)
+    "rows_used": int(len(trans_df)),
+    "safety_stock_value_blanket": round(float((z_blanket * econ["sigma_lt"] * econ["avg_price"]).sum()), 2),
+    "budget_per_year": round(float(budget), 2),
+    "short_blanket": round(float(short_blanket), 1),
+    "short_optimized": round(float(short_opt), 1),
+    "shortage_reduction_pct": round(float(reduction), 1),
+    "equal_service_spend": round(float(same_service_spend), 2),
+    "savings_per_year": round(float(saved), 2),
+    "savings_pct": round(float(saved / budget * 100), 1),
+    "skus_under_protected": up,
+    "skus_over_protected": down,
+}
+with open("outputs/results.json", "w") as f:
+    json.dump(results, f, indent=2)
 
-open("outputs/run_log.txt", "w").write("\n".join(log))
+with open("outputs/run_log.txt", "w") as f:
+    f.write("\n".join(log) + "\n")

@@ -1,11 +1,15 @@
 {
-  "skus": 283,
+  "skus": 387,
   "rows_raw": 400901,
-  "rows_used": 142331,
-  "budget_per_year": 24903195.59,
-  "short_blanket": 18994.6,
-  "short_optimized": 17390.4,
-  "shortage_reduction_pct": 8.4,
-  "equal_service_spend": 24341156.05,
-  "savings_pct": 2.3
+  "rows_used": 229723,
+  "safety_stock_value_blanket": 28392404.3,
+  "budget_per_year": 7098101.08,
+  "short_blanket": 9068.8,
+  "short_optimized": 5752.7,
+  "shortage_reduction_pct": 36.6,
+  "equal_service_spend": 6246066.51,
+  "savings_per_year": 852034.56,
+  "savings_pct": 12.0,
+  "skus_under_protected": 273,
+  "skus_over_protected": 114
 }

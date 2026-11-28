@@ -1,8 +1,8 @@
 # Safety Stock Economics
 
-**A blanket 95% service level is standard practice in inventory planning. On a real 400,901-transaction dataset, it leaves 8.4% of avoidable stockouts on the table — at no saving.**
+**A blanket 95% service level is standard practice in inventory planning. On a real 400,901-transaction dataset, it leaves 36.6% of avoidable stockouts on the table — at no saving.**
 
-Reallocating service levels by cost-efficiency instead of applying one target to every SKU removes 1,605 expected stockout units a year for exactly the same inventory investment. Hold service flat instead, and the same move frees **$562,000/year** in carrying cost.
+Reallocating service levels by cost-efficiency instead of applying one target to every SKU removes 3,316 expected stockout units a year for exactly the same inventory investment. Hold service flat instead, and the same move frees **$852,035/year** in carrying cost — 12% of the carrying budget.
 
 ![Optimal service level against unit price](charts/service_level_vs_price.png)
 
@@ -14,20 +14,22 @@ A uniform service target quietly makes two opposite mistakes at once.
 
 | Price band | Avg unit price | Blanket policy | Economically optimal |
 |---|---|---|---|
-| Cheapest 25% | $46 | 95% | **99.9%** |
-| Low-mid | $54 | 95% | 99.9% |
-| High-mid | $285 | 95% | 98.6% |
-| Priciest 25% | $983 | 95% | **94.8%** |
+| Cheapest 25% | $47 | 95% | **99.9%** |
+| Low-mid | $58 | 95% | 99.8% |
+| High-mid | $368 | 95% | 98.0% |
+| Priciest 25% | $974 | 95% | **94.1%** |
 
-**221 of 283 SKUs are under-protected; 62 are over-protected.** Buffering a $46 part to 99.9% costs almost nothing per unit of risk removed. Buffering a $983 part with erratic demand to 95% is expensive and buys comparatively little. A single number applied across a catalogue with a 25x price spread gets both ends wrong.
+**273 of 387 SKUs are under-protected; 114 are over-protected.** Buffering a $47 part to 99.9% costs almost nothing per unit of risk removed. Buffering a $974 part with erratic demand to 95% is expensive and buys comparatively little. A single number applied across a catalogue with a 25x price spread gets both ends wrong.
+
+The catalogue is also bimodal, which is why the scatter above is hollow in the middle: 262 SKUs sit below $227 and 125 sit above $794, with nothing priced in between. The blanket 95% target lands in a price band where no SKU actually exists.
 
 ![Stockout reduction at equal spend](charts/stockout_reduction.png)
 
 | | Blanket 95% | Cost-weighted |
 |---|---|---|
-| Safety stock value | $99.6M | $99.6M |
-| Carrying cost @ 25%/yr | $24.9M | $24.9M |
-| Expected units short/yr | 18,995 | **17,390** |
+| Safety stock value | $28.4M | $28.4M |
+| Carrying cost @ 25%/yr | $7,098,101 | $7,098,101 |
+| Expected units short/yr | 9,069 | **5,753** |
 
 ---
 
@@ -49,24 +51,24 @@ The result is intuitive once stated: **protect an item in proportion to how chea
 
 ## The data
 
-400,901 transaction records, 494 SKUs, four manufacturing sites, January 2023 – December 2024. Fields include SKU, inventory type, stocking policy, lead time, unit price, site, division, date, and order quantity.
+400,901 transaction records, 494 SKUs, 15 manufacturing sites across four countries, January 2023 – December 2024. Fields include SKU, inventory type, stocking policy, lead time, unit price, site, division, date, and order quantity.
 
-It arrived dirty, and the cleaning decisions matter more than the modelling:
+It arrived dirty, and the cleaning decisions matter more than the modelling. Two of them are corrections rather than deletions:
 
 | Issue | Rows | Treatment |
 |---|---|---|
-| Negative order quantities | 22,865 | Dropped — returns or sign errors; they understate both mean demand and its variability |
-| Non-positive unit prices | 2 | Dropped |
-| Lead time of 2,800 days | 1 | Dropped; every other record is 14, 21, or 28 days |
+| Non-positive order quantities | 22,865 | Dropped — returns or sign errors; they understate both mean demand and its variability |
+| Negative unit prices | 2 | Corrected to absolute value — the same SKUs carry positive-priced records elsewhere, so the sign is the error, not the row |
+| Lead time of 2,800 days | 1 | Corrected to 28 — every other record for that SKU is 28 days, and the only lead times in the file are 14, 21 and 28 |
 | Missing SKU number | 163 | Dropped — no key, no aggregation |
-| Exact duplicate rows | 37 | Dropped |
-| Not make-to-stock finished goods | 235,502 | Excluded — safety stock is meaningless for make-to-order and assemble-to-order items, which are built against a specific order |
+| Missing stocking type | 6,319 | Dropped — the stocking policy is what decides whether safety stock applies at all |
+| Not make-to-stock | 141,831 | Excluded — safety stock is meaningless for make-to-order and assemble-to-order items, which are built against a specific order |
 
 The column header for the primary key is misspelled `sku_numb3r` in the source file and the site and division columns use inconsistent spacing and case against the data dictionary. Both are normalised on load rather than patched downstream.
 
-**142,331 rows and 283 SKUs** survive to analysis — 35.5% of the raw file. Discarding nearly two-thirds of a dataset is a deliberate decision, not an oversight: the excluded records are real, but they do not belong in a safety stock question.
+Two issues were found and deliberately *not* fixed: 211 SKUs carry more than one inventory type and 194 carry more than one stocking type. There is no defensible rule for collapsing those, so they stay in the data and go back to the business as a data-quality finding rather than being quietly imputed.
 
-Days with no transactions are treated as zero demand rather than dropped. A day without an order is information; removing those days inflates mean demand and understates variability, which would bias every safety stock figure upward.
+**229,723 rows and 387 SKUs** survive to analysis — 57% of the raw file. Discarding two-fifths of a dataset is a deliberate decision, not an oversight: the excluded records are real, but they do not belong in a safety stock question.
 
 ---
 
@@ -74,10 +76,11 @@ Days with no transactions are treated as zero demand rather than dropped. A day 
 
 Worth stating plainly, because they bound the result:
 
-- **The normal approximation is generous to intermittent SKUs.** The median SKU's safety stock exceeds its lead-time demand, which signals many zero-demand days. The normal distribution overstates the buffer such items need; an empirical-quantile approach would be tighter, and would likely shrink the absolute dollar figures while leaving the reallocation argument intact.
-- **8.4% is a real gain, not a dramatic one.** A 95% target is a reasonable starting point, so the headroom above it is bounded. A company starting from 98% across the board would see a much larger effect.
+- **Variability is measured per order, not per period.** `σ` is the standard deviation of order quantity across transactions, scaled by `√lead time`. That is the form the textbook formula takes when the data is a transaction log with no reliable demand calendar, but it treats each order as one demand observation rather than aggregating to days or weeks. A period-based `σ` would change the absolute dollar figures; the reallocation argument does not depend on it, because every SKU is measured the same way on both sides of the comparison.
 - **Lead time is treated as fixed per SKU.** The data gives a single lead time per item, so lead-time variability — often the larger driver of safety stock in practice — cannot be modelled here.
+- **The normal approximation is generous to intermittent SKUs.** An empirical-quantile approach would be tighter for the slow movers.
 - **Holding cost is assumed at 25%/year**, the conventional planning figure. The allocation is insensitive to this rate; the absolute dollar figures scale with it.
+- **36.6% is the gain against a 95% baseline specifically.** A company already running 98% across the board has less headroom above it, and would see a smaller reallocation effect.
 
 ---
 
@@ -88,13 +91,15 @@ pip install -r requirements.txt
 python src/analysis.py
 ```
 
-Writes `outputs/sku_service_levels.csv` (per-SKU service level, safety stock, and reorder point under both policies), `outputs/results.json`, and both charts.
+Writes `outputs/sku_service_levels.csv` (per-SKU service level, safety stock, and reorder point under both policies), `outputs/results.json`, and both charts. The script uses the same cleaning and the same safety-stock basis as `notebooks/data_analysis.ipynb`, so the two agree to the dollar.
+
+`notebooks/data_analysis.ipynb` is the working analysis — the data profiling, the NaN investigations, the SME questions, and the modelling, in the order they actually happened.
 
 ---
 
 ## Stack
 
-Python · pandas · NumPy · SciPy · matplotlib
+Python · pandas · NumPy · SciPy · plotnine
 
 **Ghassan Al-Dmour** — M.S. Supply Chain Analytics, CSU San Marcos
 [LinkedIn](https://www.linkedin.com/in/ghassan-al-dmour-97b096315) · ghassandmour@gmail.com
