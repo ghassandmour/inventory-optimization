@@ -175,36 +175,101 @@ comparison = pd.DataFrame(
 )
 
 # ---------------------------------------------------------------------- output
+# One row per price band, carrying the pieces that explain the result
+band_summary = (
+    econ.groupby("price_band", observed=True)
+    .aggregate(
+        skus=("sku_number", "size"),
+        avg_price=("avg_price", "mean"),
+        carry_per_unit=("carry_cost", "mean"),
+        service_level_opt=("service_level_opt", "mean"),
+    )
+    .reset_index()
+)
+
+# Units of shortage one extra dollar of safety stock removes, at the blanket policy
+econ["units_per_dollar"] = econ["cycles"] * norm.sf(z_blanket) / econ["carry_cost"]
+
+per_dollar = (
+    econ.groupby("price_band", observed=True)
+    .aggregate(units_per_1000=("units_per_dollar", "mean"))
+    .reset_index()
+)
+
+band_summary = band_summary.merge(per_dollar, on="price_band")
+band_summary["units_per_1000"] = band_summary["units_per_1000"] * 1000
+band_summary["service_pct"] = band_summary["service_level_opt"] * 100
+
+band_summary["carry_label"] = "$" + band_summary["carry_per_unit"].round(0).astype(int).astype(str)
+band_summary["units_label"] = band_summary["units_per_1000"].round(0).astype(int).astype(str)
+band_summary["service_label"] = band_summary["service_pct"].round(1).astype(str) + "%"
+
 p1 = (
-    ggplot(econ, aes(x="avg_price", y="service_level_opt * 100"))
-    + geom_point(color="#4b4de6", alpha=0.6)
-    + geom_hline(yintercept=95, linetype="dashed", color="#7e7d7d")
+    ggplot(band_summary, aes(x="price_band", y="carry_per_unit"))
+    + geom_col(fill="#4b4de6", width=0.6)
+    + geom_text(aes(label="carry_label"), nudge_y=8, size=11)
     + theme_tufte()
-    + scale_x_log10()
     + labs(
-        title="Optimal Service Level by Unit Price \nOne Target is Wrong at Both Ends of the Catalogue",
-        x="Unit Price (log scale)",
+        title="Cost of Holding One Spare Unit for a Year \nby Price Band",
+        x="Price Band",
+        y="Cost to Hold One Unit for a Year",
+        caption="Data :transaction_data.csv ",
+    )
+    + theme(figure_size=(12, 7))
+)
+p1.save("charts/cost_to_hold.png", dpi=150, verbose=False)
+
+p2 = (
+    ggplot(band_summary, aes(x="price_band", y="units_per_1000"))
+    + geom_col(fill="#4b4de6", width=0.6)
+    + geom_text(aes(label="units_label"), nudge_y=4, size=11)
+    + theme_tufte()
+    + labs(
+        title="What $1,000 of Safety Stock Buys You \nProtection on Cheap Parts Is 41x More Efficient",
+        x="Price Band",
+        y="Units of Shortage Avoided per $1,000 Held",
+        caption="Data :transaction_data.csv ",
+    )
+    + theme(figure_size=(12, 7))
+)
+p2.save("charts/units_per_1000.png", dpi=150, verbose=False)
+
+p3 = (
+    ggplot(band_summary, aes(x="price_band", y="service_pct"))
+    + geom_col(fill="#4b4de6", width=0.6)
+    + geom_hline(yintercept=95, linetype="dashed", color="#7e7d7d")
+    + geom_text(aes(label="service_label"), nudge_y=0.18, size=11)
+    + theme_tufte()
+    + coord_cartesian(ylim=(93, 100.6))
+    + labs(
+        title="Optimal Service Level by Price Band \nCheap Parts Should Be Protected More, Expensive Parts Less",
+        x="Price Band",
         y="Economically Optimal Service Level",
         caption="Data :transaction_data.csv ",
     )
     + scale_y_continuous(labels=lambda l: [f"{x:.0f}%" for x in l])
-    + theme(figure_size=(12, 8))
+    + theme(figure_size=(12, 7))
 )
-p1.save("charts/service_level_vs_price.png", dpi=150, verbose=False)
+p3.save("charts/service_level_by_band.png", dpi=150, verbose=False)
 
-p2 = (
+comparison["short_label"] = comparison["expected_units_short"].round(0).astype(int).astype(str)
+
+p4 = (
     ggplot(comparison, aes(x="policy", y="expected_units_short"))
     + geom_col(fill="#4b4de6", width=0.5)
+    + geom_text(aes(label="short_label"), nudge_y=250, size=11)
     + theme_tufte()
     + labs(
-        title="Expected Units Short per Year \nSame Inventory Spend, Fewer Stockouts",
+        title="Expected Units Short per Year \nSame Inventory Spend, 36.6% Fewer Stockouts",
         x="",
         y="Expected Units Short per Year",
         caption="Data :transaction_data.csv ",
     )
-    + theme(figure_size=(12, 8))
+    + theme(figure_size=(12, 7))
 )
-p2.save("charts/stockout_reduction.png", dpi=150, verbose=False)
+p4.save("charts/stockout_reduction.png", dpi=150, verbose=False)
+
+note(band_summary[["price_band", "carry_per_unit", "units_per_1000", "service_pct"]].round(1).to_string(index=False))
 
 econ[
     [

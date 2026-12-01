@@ -4,7 +4,7 @@
 
 Reallocating service levels by cost-efficiency instead of applying one target to every SKU removes 3,316 expected stockout units a year for exactly the same inventory investment. Hold service flat instead, and the same move frees **$852,035/year** in carrying cost — 12% of the carrying budget.
 
-![Optimal service level against unit price](charts/service_level_vs_price.png)
+![Optimal service level by price band](charts/service_level_by_band.png)
 
 ---
 
@@ -22,6 +22,28 @@ A uniform service target quietly makes two opposite mistakes at once.
 **273 of 387 SKUs are under-protected; 114 are over-protected.** Buffering a $47 part to 99.9% costs almost nothing per unit of risk removed. Buffering a $974 part with erratic demand to 95% is expensive and buys comparatively little. A single number applied across a catalogue with a 25x price spread gets both ends wrong.
 
 The catalogue is also bimodal, which is why the scatter above is hollow in the middle: 262 SKUs sit below $227 and 125 sit above $794, with nothing priced in between. The blanket 95% target lands in a price band where no SKU actually exists.
+
+---
+
+## Why one target is wrong
+
+A spare part sitting on a shelf costs money to keep — cash tied up, space, insurance. The conventional figure is 25% of the part's value per year, so what a spare costs depends entirely on what the part costs.
+
+![Cost of holding one spare unit for a year](charts/cost_to_hold.png)
+
+Twelve dollars a year for a cheap part, two hundred and forty-three for an expensive one. Same shelf, eighteen times the cost.
+
+The second factor is replenishment frequency: a part on a 14-day lead time is exposed to running out far more often than one on 28 days, so protecting it pays off more often. Put the two together and you get the number that drives the whole result.
+
+![Units of shortage avoided per $1,000 held](charts/units_per_1000.png)
+
+**$1,000 of safety stock on the cheapest quarter avoids about 112 units of shortage a year. The same $1,000 on the priciest quarter avoids 3.** A 41x difference in what a dollar buys — and a blanket service target reacts to none of it.
+
+The method is then just arithmetic: move money from where it buys 3 units of protection to where it buys 112, and keep moving until the next dollar would buy the same amount anywhere. That equal-return point is what the bisection solves for.
+
+---
+
+## The result
 
 ![Stockout reduction at equal spend](charts/stockout_reduction.png)
 
@@ -91,7 +113,7 @@ pip install -r requirements.txt
 python src/analysis.py
 ```
 
-Writes `outputs/sku_service_levels.csv` (per-SKU service level, safety stock, and reorder point under both policies), `outputs/results.json`, and both charts. The script uses the same cleaning and the same safety-stock basis as `notebooks/data_analysis.ipynb`, so the two agree to the dollar.
+Writes `outputs/sku_service_levels.csv` (per-SKU service level, safety stock, and reorder point under both policies), `outputs/results.json`, and all four charts. The script uses the same cleaning and the same safety-stock basis as `notebooks/data_analysis.ipynb`, so the two agree to the dollar.
 
 `notebooks/data_analysis.ipynb` is the working analysis — the data profiling, the NaN investigations, the SME questions, and the modelling, in the order they actually happened.
 

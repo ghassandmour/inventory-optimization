@@ -14,3 +14,8 @@ cheapest 25%    97  46.866937         0.998572
      low-mid    97  58.318687         0.997976
     high-mid    96 367.826909         0.979936
 priciest 25%    97 973.767481         0.941387
+  price_band  carry_per_unit  units_per_1000  service_pct
+cheapest 25%            11.7           111.6         99.9
+     low-mid            14.6            87.3         99.8
+    high-mid            92.0            16.5         98.0
+priciest 25%           243.4             2.7         94.1
